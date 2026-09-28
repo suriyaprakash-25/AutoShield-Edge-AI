@@ -58,12 +58,20 @@ def _compute_entropy_vectorized(df: pd.DataFrame, data_cols: list[str]) -> np.nd
         # dict-map is O(n) hash lookup — fast even for 10M rows
         byte_mat[:, i] = df[col].map(_HEX_LUT).fillna(0).astype(np.uint8).values
 
-    # -sum(p * log2(p)) over 8 bytes per row, looping over 256 possible values
+    # HCRL contains variable-DLC frames. Padded bytes are storage placeholders,
+    # not payload, and must not change entropy.
+    if "DLC" in df.columns:
+        dlc = pd.to_numeric(df["DLC"], errors="coerce").fillna(0).clip(0, 8).astype(np.int16).values
+    else:
+        dlc = np.full(n, len(data_cols), dtype=np.int16)
+    valid_byte = np.arange(8)[None, :] < dlc[:, None]
+
+    # -sum(p * log2(p)) over the actual payload bytes per row.
     entropy = np.zeros(n, dtype=np.float32)
     for k in range(256):
-        count = (byte_mat == k).sum(axis=1)          # shape (n,)
-        mask  = count > 0
-        p     = count[mask] / 8.0
+        count = ((byte_mat == k) & valid_byte).sum(axis=1)
+        mask = count > 0
+        p = count[mask] / dlc[mask]
         entropy[mask] -= (p * np.log2(p)).astype(np.float32)
     return entropy
 

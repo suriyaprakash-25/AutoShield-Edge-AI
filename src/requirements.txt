@@ -16,3 +16,8 @@ python-multipart>=0.0.9
 
 # Evaluation plots (optional — only needed for evaluate.py --plots)
 matplotlib>=3.7
+
+# Training validation
+pytest>=8.0
+onnx>=1.16
+onnxruntime>=1.18

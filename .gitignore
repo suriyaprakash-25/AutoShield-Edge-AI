@@ -35,3 +35,7 @@ venv.bak/
 # IDEs
 .vscode/
 .idea/
+
+# Generated training artifacts
+reports/
+models/edge_v1/
