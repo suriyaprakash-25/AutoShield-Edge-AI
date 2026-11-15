@@ -11,6 +11,8 @@ from urllib.parse import urlparse
 
 from simulator import DemoSimulator, SCENARIOS
 
+import utils.transport
+import utils.session
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dashboard" / "dist"
 SIM = DemoSimulator()
