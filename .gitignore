@@ -27,15 +27,16 @@ share/python-wheels/
 
 # Virtual environments
 venv/
-.env
 .venv/
 env.bak/
 venv.bak/
 
 # IDEs
-.vscode/
 .idea/
 
 # Generated training artifacts
 reports/
 models/edge_v1/
+models/edge_v2/
+config.bat
+node_modules

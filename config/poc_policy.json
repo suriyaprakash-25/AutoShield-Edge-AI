@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "risk": {
+    "reason_scores": {
+      "UNKNOWN_ID": 65,
+      "RATE_LIMIT_EXCEEDED": 55,
+      "DLC_POLICY_VIOLATION": 45,
+      "ML_GEAR": 50,
+      "ML_RPM": 50
+    },
+    "additional_reason_score": 10,
+    "persistence_bonuses": {
+      "2": 10,
+      "3": 15,
+      "5": 25
+    },
+    "level_thresholds": {
+      "MEDIUM": 25,
+      "HIGH": 50,
+      "CRITICAL": 75
+    }
+  },
+  "safety": {
+    "virtual_enforcement_enabled": true,
+    "semantic_reasons": [
+      "ML_GEAR",
+      "ML_RPM"
+    ]
+  }
+}
