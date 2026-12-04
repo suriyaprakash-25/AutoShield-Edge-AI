@@ -490,7 +490,7 @@ class LSTMAnomalyDetector:
 
         det.model = _LSTMAutoencoder(det.n_features).to(det.device)
         det.model.load_state_dict(
-            torch.load(f"{path_prefix}_lstm.pt", map_location=det.device)
+            torch.load(f"{path_prefix}_lstm.pt", map_location=det.device, weights_only=True)
         )
         det.model.eval()
 

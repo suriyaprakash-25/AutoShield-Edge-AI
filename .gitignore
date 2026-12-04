@@ -39,3 +39,4 @@ venv.bak/
 # Generated training artifacts
 reports/
 models/edge_v1/
+models/edge_v2/
