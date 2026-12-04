@@ -1,122 +1,205 @@
-/**
- * useBackend — WebSocket client hook for AutoShield live backend mode
- *
- * Connects to the FastAPI WebSocket at ws://localhost:8001/ws/stream.
- * Exposes connect/pause/resume/stop controls and calls props callbacks
- * for every streaming message from the server.
- *
- * When the backend is unreachable the hook fires onError so the UI can
- * gracefully fall back to demo mode (JS detection).
- */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+const API_BASE = (import.meta.env.VITE_AUTOSHIELD_API_URL || "http://127.0.0.1:8001").replace(/\/$/, "");
+const WS_URL = `${API_BASE.replace(/^http/, "ws")}/api/events`;
+const MAX_FRAMES = 120;
+const EMPTY_METRICS = {
+  frames_processed: 0,
+  detection_windows: 0,
+  model_alerts: 0,
+  allowed: 0,
+  alerted: 0,
+  rate_limited: 0,
+  dropped: 0,
+  active_incidents: 0,
+  current_bus_rate_fps: 0,
+  last_frame_at: null,
+};
 
-const WS_URL = "ws://127.0.0.1:8001/ws/stream";
-
-export default function useBackend({
-  onFrameBatch,     // (frames: Frame[]) => void
-  onWindowResult,   // ({ windowStart, networkState, incidents, latencyMs }) => void
-  onStatusChange,   // (state: string) => void
-  onError,          // (message: string) => void
-}) {
-  const ws = useRef(null);
-  const [connected, setConnected] = useState(false);
-  const [modelType, setModelType] = useState(null);
-  const [backendReady, setBackendReady] = useState(false);
-
-  // Stable refs so callbacks don't force re-connection
-  const cbRef = useRef({ onFrameBatch, onWindowResult, onStatusChange, onError });
-  useEffect(() => {
-    cbRef.current = { onFrameBatch, onWindowResult, onStatusChange, onError };
+async function request(path, options) {
+  const response = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers: { "Content-Type": "application/json", ...(options?.headers || {}) },
   });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.detail || `${response.status} ${response.statusText}`);
+  }
+  return response.json();
+}
 
-  // ── Connection ─────────────────────────────────────────────────────────────
+function appendUniqueIncident(items, incident) {
+  if (items.some((item) => item.incident_id === incident.incident_id)) return items;
+  return [incident, ...items].slice(0, 500);
+}
 
-  const connect = useCallback((scenario, speed) => {
-    // Close any existing connection
-    if (ws.current) {
-      ws.current.onclose = null;
-      ws.current.close();
+function applyFrameDisposition(frames, decision) {
+  const index = frames.findIndex((frame) => frame.can_id === decision.can_id);
+  if (index < 0) return frames;
+  return frames.map((frame, frameIndex) => frameIndex === index
+    ? { ...frame, status: decision.defense.action }
+    : frame);
+}
+
+export default function useBackend() {
+  const socketRef = useRef(null);
+  const reconnectTimerRef = useRef(null);
+  const [reconnectKey, setReconnectKey] = useState(0);
+  const [restOnline, setRestOnline] = useState(false);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [health, setHealth] = useState(null);
+  const [modelInfo, setModelInfo] = useState(null);
+  const [systemStatus, setSystemStatus] = useState(null);
+  const [metrics, setMetrics] = useState(EMPTY_METRICS);
+  const [frames, setFrames] = useState([]);
+  const [incidents, setIncidents] = useState([]);
+  const [latestDetection, setLatestDetection] = useState(null);
+  const [latestPipeline, setLatestPipeline] = useState(null);
+  const [error, setError] = useState(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const healthResult = await request("/api/health");
+      setHealth(healthResult);
+      setRestOnline(true);
+      setError(healthResult.error || null);
+
+      const [statusResult, metricsResult, incidentsResult, modelResult] = await Promise.allSettled([
+        request("/api/system/status"),
+        request("/api/metrics"),
+        request("/api/incidents?limit=100"),
+        healthResult.model_ready ? request("/api/model/info") : Promise.reject(new Error("Model unavailable")),
+      ]);
+      if (statusResult.status === "fulfilled") setSystemStatus(statusResult.value);
+      if (metricsResult.status === "fulfilled") setMetrics(metricsResult.value);
+      if (incidentsResult.status === "fulfilled") setIncidents(incidentsResult.value.incidents || []);
+      if (modelResult.status === "fulfilled") setModelInfo(modelResult.value);
+      else if (!healthResult.model_ready) setModelInfo(null);
+    } catch (refreshError) {
+      setRestOnline(false);
+      setWsConnected(false);
+      setError(refreshError.message || "Backend unavailable");
     }
+  }, []);
 
-    const socket = new WebSocket(WS_URL);
-    ws.current = socket;
+  useEffect(() => {
+    refresh();
+    const interval = window.setInterval(refresh, 5000);
+    return () => window.clearInterval(interval);
+  }, [refresh]);
 
-    socket.onopen = () => {
-      setConnected(true);
-      socket.send(JSON.stringify({ cmd: "start", scenario, speed }));
+  useEffect(() => {
+    let disposed = false;
+
+    const connect = () => {
+      if (disposed) return;
+      const socket = new WebSocket(WS_URL);
+      socketRef.current = socket;
+
+      socket.onopen = () => {
+        if (disposed) return;
+        setWsConnected(true);
+        setError(null);
+      };
+
+      socket.onmessage = (message) => {
+        let event;
+        try {
+          event = JSON.parse(message.data);
+        } catch {
+          setError("Backend sent an invalid event payload");
+          return;
+        }
+
+        const data = event.data || {};
+        switch (event.event_type) {
+          case "system_status":
+            setSystemStatus(data);
+            if (data.metrics) setMetrics(data.metrics);
+            break;
+          case "frame":
+            setFrames((current) => [data, ...current].slice(0, MAX_FRAMES));
+            break;
+          case "detection":
+            setLatestDetection(data);
+            break;
+          case "pipeline_decision":
+            setLatestPipeline(data);
+            setFrames((current) => applyFrameDisposition(current, data));
+            break;
+          case "incident":
+            setIncidents((current) => appendUniqueIncident(current, data));
+            break;
+          case "metrics":
+            setMetrics(data);
+            break;
+          case "error":
+            setError(data.message || "Backend pipeline error");
+            break;
+          default:
+            break;
+        }
+      };
+
+      socket.onerror = () => {
+        if (!disposed) setError("Real-time event stream unavailable");
+      };
+
+      socket.onclose = () => {
+        if (disposed) return;
+        setWsConnected(false);
+        reconnectTimerRef.current = window.setTimeout(connect, 2000);
+      };
     };
 
-    socket.onmessage = (e) => {
-      let msg;
-      try { msg = JSON.parse(e.data); } catch { return; }
-
-      switch (msg.type) {
-        case "ready":
-          setModelType(msg.modelType || null);
-          setBackendReady(true);
-          cbRef.current.onStatusChange?.("streaming");
-          break;
-
-        case "frame_batch":
-          cbRef.current.onFrameBatch?.(msg.frames || []);
-          break;
-
-        case "window_result":
-          cbRef.current.onWindowResult?.(msg);
-          break;
-
-        case "status":
-          cbRef.current.onStatusChange?.(msg.state);
-          break;
-
-        case "done":
-          cbRef.current.onStatusChange?.("done");
-          break;
-
-        case "error":
-          cbRef.current.onError?.(msg.message || "Backend error");
-          break;
+    connect();
+    return () => {
+      disposed = true;
+      window.clearTimeout(reconnectTimerRef.current);
+      if (socketRef.current) {
+        socketRef.current.onclose = null;
+        socketRef.current.close();
       }
     };
+  }, [reconnectKey]);
 
-    socket.onerror = () => {
-      cbRef.current.onError?.("Cannot connect to backend — is uvicorn running on port 8001?");
-    };
+  const connectionState = useMemo(() => {
+    if (!restOnline) return "OFFLINE";
+    if (health?.status === "model_error" || health?.model_ready === false) return "MODEL ERROR";
+    if (!wsConnected) return "DEGRADED";
+    return "ONLINE";
+  }, [health, restOnline, wsConnected]);
 
-    socket.onclose = () => {
-      setConnected(false);
-      setBackendReady(false);
-    };
-  }, []);
+  const reset = useCallback(async () => {
+    const event = await request("/api/simulation/reset", { method: "POST", body: "{}" });
+    setFrames([]);
+    setIncidents([]);
+    setLatestDetection(null);
+    setLatestPipeline(null);
+    if (event.data?.metrics) setMetrics(event.data.metrics);
+    await refresh();
+  }, [refresh]);
 
-  const send = useCallback((cmd) => {
-    if (ws.current?.readyState === WebSocket.OPEN) {
-      ws.current.send(JSON.stringify(cmd));
-    }
-  }, []);
+  const reconnect = useCallback(() => {
+    setError(null);
+    setReconnectKey((value) => value + 1);
+    refresh();
+  }, [refresh]);
 
-  const pause  = useCallback(() => send({ cmd: "pause" }),  [send]);
-  const resume = useCallback(() => send({ cmd: "resume" }), [send]);
-
-  const stop = useCallback(() => {
-    send({ cmd: "stop" });
-    setBackendReady(false);
-  }, [send]);
-
-  const disconnect = useCallback(() => {
-    if (ws.current) {
-      ws.current.onclose = null;
-      ws.current.onerror = null; // prevent spurious error callbacks on intentional close
-      ws.current.close();
-      ws.current = null;
-    }
-    setConnected(false);
-    setBackendReady(false);
-  }, []);
-
-  // Cleanup on unmount
-  useEffect(() => () => disconnect(), [disconnect]);
-
-  return { connected, backendReady, modelType, connect, pause, resume, stop, disconnect, send };
+  return {
+    apiBase: API_BASE,
+    connectionState,
+    wsConnected,
+    health,
+    modelInfo,
+    systemStatus,
+    metrics,
+    frames,
+    incidents,
+    latestDetection,
+    latestPipeline,
+    error,
+    reset,
+    reconnect,
+  };
 }
