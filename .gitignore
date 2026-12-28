@@ -1,5 +1,9 @@
-config.bat
 node_modules
 
 # env files: never commit secrets
+!.env.example
+
+# environment files
+.env
+.env.*
 !.env.example
