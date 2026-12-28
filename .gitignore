@@ -5,8 +5,12 @@ __pycache__/
 
 # Recovered B200 reference artifacts
 reference/b200_hybrid_v4/
-config.bat
 node_modules
 
 # env files: never commit secrets
+!.env.example
+
+# environment files
+.env
+.env.*
 !.env.example
