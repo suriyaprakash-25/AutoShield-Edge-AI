@@ -38,5 +38,9 @@ venv.bak/
 reports/
 models/edge_v1/
 models/edge_v2/
-config.bat
 node_modules
+
+# environment files
+.env
+.env.*
+!.env.example

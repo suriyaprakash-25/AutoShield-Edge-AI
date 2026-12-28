@@ -15,8 +15,6 @@ from autoshield.model_runtime import ArtifactIntegrityError
 from autoshield.service import AutoShieldService, ModelUnavailableError
 
 
-import utils.transport
-import utils.session
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
